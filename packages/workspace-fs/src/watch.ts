@@ -1074,6 +1074,9 @@ export class FsWatcherManager {
 
 	private async refreshIgnoresNow(state: WatcherState): Promise<boolean> {
 		if (!state.subscription || state.recoveryTimer) {
+			if (state.recoveryTimer && state.gitIgnoredListingFailed) {
+				this.scheduleGitIgnoredRetry(state);
+			}
 			return false;
 		}
 		const listedRealPath = state.realPath;
