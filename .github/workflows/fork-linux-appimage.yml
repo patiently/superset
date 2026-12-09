@@ -114,6 +114,8 @@ jobs:
           SUPERSET_WORKSPACE_NAME: superset
           TARGET_ARCH: x64
           PDEV_BUNDLE_REQUIRED: "1"
+          # Required at compile time (#10611); unused without a Sentry DSN.
+          SAZABI_OTLP_URL_HOST_SERVICE: https://otlp.intake.sazabi.invalid
         run: bun run compile:app
 
       - name: Build Electron app
