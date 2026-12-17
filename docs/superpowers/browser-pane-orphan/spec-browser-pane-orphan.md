@@ -1,6 +1,6 @@
 ---
 title: Destroy a workspace's browser panes when the workspace is removed
-status: proposed (reviewed, awaiting Patrick's approval)
+status: proposed (reviewed; decisions taken 2026-12-17; awaiting Patrick's approval)
 date: 2026-12-17
 branch: bugfix/browser-pane-orphan-on-workspace-delete (from upstream ParadevAI/Paradev main 5ad5c4b369)
 kind: bug-fix brief (anti-tangent investigate)
@@ -164,10 +164,12 @@ per renderer (pids 1072147, 1090492, 1240428 and 1476405), is the throttled one.
 When a host-service that this desktop lists (the local host, or a remote host, not a cloud
 sandbox) reports that a workspace is gone (deleted or tombstoned, by any path), the desktop
 destroys every browser pane runtime of that workspace within 10 s, and releases its terminal
-runtimes. The page's renderer and its shared memory are freed whether or not the page is
+runtimes. When such a host reports that a workspace was archived by the user, the desktop
+destroys that workspace's browser pane runtimes too (Patrick, 2026-12-17). The page's renderer
+and its shared memory are freed whether or not the page is
 active. The guards against transient absence stay in force: sleep and wake, an org switch, a
 host that does not answer, a workspace created but not yet listed, and a delete that fails
-and revives the workspace within the grace window.
+and revives the workspace within the grace window, and an archive undone within it.
 
 ## Removal rule
 
@@ -192,6 +194,17 @@ The rule is per host target, keyed by the `workspace.list` query key (organizati
     ignored for removal. Deleted events still apply. This covers a different host-service
     instance answering under the same key, which `useWorkspaceMissVerdict.ts:78-86` treats
     as real.
+- **Archived by the user.**
+  - **The signal.** A confirmed id becomes user-archived (`archivedAt` set,
+    `archiveReason: "user"`) through a host `updated` event or a `queryFn` answer. Host
+    archive broadcasts `updated` (`local-workspace-store.ts:589`). The event payload carries
+    `archivedAt` and `archiveReason`, and an unarchive sends `archivedAt: null`
+    (`useHostWorkspaces.utils.ts:307-317`).
+  - **What happens.** After the same 5 s grace, the workspace's browser runtimes are
+    destroyed. An unarchive inside the window cancels the destroy.
+  - **What is kept.** Terminal runtimes are not released, because host-service suspends and
+    restores the sessions itself. The layout is kept, so pages reload from their persisted
+    URLs on unarchive. In-page state, such as scroll position or form input, is lost.
 - **Never removal.**
   - a failed or errored refetch;
   - a target that stops being queried (org switch, host churn): its key's confirmed set is
@@ -249,14 +262,17 @@ The rule is per host target, keyed by the `workspace.list` query key (organizati
    - (a) `deleted` followed by `created` for the same id inside the grace window destroys
      nothing;
    - (b) a `deleted` event that arrives before the query's first answer still removes the
-     id.
+     id;
+   - (c) a user archive, by event or by answer, destroys the browser runtimes after the grace
+     window, releases no terminal runtime, and leaves the row unchanged;
+   - (d) an archive followed by an unarchive inside the grace window destroys nothing.
 4. **No false removal.** Tests show that nothing is destroyed when:
    - (a) a refetch fails and the prior rows are kept;
    - (b) an optimistic `cache.upsertWorkspace` row is followed by an answer without it (a
      create in flight);
    - (c) `cache.removeWorkspace` removes a row;
    - (d) a target stops being queried, or the organization changes;
-   - (e) a workspace becomes user-archived (`updated`, still in the answer);
+   - (e) a workspace's `updated` event changes only its name, branch or tags;
    - (f) an answer drops every one of two or more confirmed ids;
    - (g) the target is a sandbox.
 5. **The repo's test rules.**
@@ -278,19 +294,18 @@ The rule is per host target, keyed by the `workspace.list` query key (organizati
 
 ## Non-goals
 
-- Pausing or freezing hidden browser panes (Patrick's request of 2026-12-17). It is
-  separable and gets its own spec: see Follow-ups.
+- Pausing or freezing hidden browser panes. It was investigated: see Follow-ups. Patrick
+  dropped it on 2026-12-17.
 - The review console's leaking `poll()`. It lives in the claude-sandbox repo and is being
   fixed on its own branch: see Follow-ups.
 - Cloud workspace delete or archive: see the Cause section and Follow-ups.
-- Destroying panes of user-archived workspaces. That is an open decision.
 - A `superset browser open` into a workspace after it was removed. Removal is
   edge-triggered, so such a pane lives on. Its layout write lands in a row nothing shows.
 - A workspace deleted while the app was closed, whose route mounts from a snapshot before
   the first live answer.
 - An older remote host that ignores `includeUserArchived`. There, user-archived rows drop
-  out of the answer and read as removed. That destroys browser runtimes the user could
-  reload, and nothing else.
+  out of the answer and read as removed. That also releases terminal runtimes, which are
+  renderer-only, and destroys browser runtimes, as an archive does.
 - Removing or emptying stale `workspaceLocalState` rows of deleted workspaces.
 - Changing the hidden-pane pool's budget, its metric, or eviction.
 - Main-side reaping by workspace id, and any new host-service → main signal.
@@ -370,7 +385,8 @@ and the resource journal from 2.0.19-fswatch.3 or later.
 
    Without this, even a console in a workspace that still exists leaks 2 MB a minute while
    hidden, or 2 MB every 2 s while shown or held by an agent.
-2. **Pause hidden browser panes** (second spec, as Patrick asked). Findings so far:
+2. **Pause hidden browser panes: dropped** by Patrick on 2026-12-17, as not worth the risk. The
+   findings are kept for the record:
    - hidden panes already get `setVisible(false)` and throttled timers, and they keep
      running JS at a throttled rate plus network;
    - the only full pause in Electron 44 is CDP `Page.setWebLifecycleState({state:"frozen"})`;
@@ -391,21 +407,18 @@ and the resource journal from 2.0.19-fswatch.3 or later.
 6. **An absolute per-pane shared-memory alarm.** A log line or Sentry event when one renderer
    holds more than N MB of `/dev/shm`, using the journal's `shmMb`.
 
-## Open decisions for Patrick
+## Decisions (Patrick, 2026-12-17)
 
-1. **User-archived workspaces** (CLI `ws archive`, UI archive). Host-service suspends their
-   PTYs after 60 s, but their browser panes keep running, hidden, for as long as the app
-   runs. Should archiving destroy browser runtimes too? Their layouts are kept, so they
-   reload on unarchive. This spec leaves archive out.
-2. **The spec file on this branch.** The upstream `AGENTS.md` says specs and plans are not
-   committed to the public repo. This spec's commit must leave the branch before the
-   upstream PR opens. The fork build merges this branch daily, so it carries the doc until
-   then.
-3. **The accepted mounted-pane risk** (review finding 4). Accept a blank pane after a revive
-   that comes more than 5 s after the tombstone, or widen the scope so a mounted
-   `BrowserPane` re-creates its runtime?
-4. **Whether to write the pause-hidden-panes spec next** (Follow-up 2). The claude-sandbox
-   console fix is already under way, and it removes today's leak at its source.
+1. **User-archived workspaces: destroy their browser runtimes on archive.** This is now in
+   scope: see the Goal, the Removal rule, and criteria 3(c) and 3(d). Terminal runtimes are
+   kept on archive.
+2. **The spec commit stays on this branch during the anti-tangent cycle,** so the implementer
+   and `/review-now` can read it. It is dropped from the branch just before the upstream PR
+   opens, because upstream `AGENTS.md` keeps specs out of the public repo. Until then the
+   daily fork build carries the doc.
+3. **The mounted-pane revive risk is accepted.** A blank pane until remount, after a revive
+   that comes more than 5 s after its tombstone.
+4. **Pausing hidden panes is dropped.** Follow-up 2 keeps the findings for the record.
 
 ## Review log
 
