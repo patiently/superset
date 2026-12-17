@@ -2,9 +2,10 @@ import * as Sentry from "@sentry/electron/main";
 import { IPCMode } from "@sentry/electron/main";
 import { isTelemetryEnabled } from "@superset/agent-setup/telemetry";
 import { createSentryEventThrottle } from "@superset/shared/sentry-throttle";
-import { session } from "electron";
+import { app, crashReporter, session } from "electron";
 import { APP_PARTITION } from "shared/constants";
 import { env } from "../env.main";
+import { startLocalCrashDumps } from "./local-crash-dumps";
 import { telemetryGatedOfflineTransport } from "./sentry-transport";
 
 let sentryInitialized = false;
@@ -14,6 +15,15 @@ let sentryInitialized = false;
 const throttleRepeats = createSentryEventThrottle();
 
 export function initSentry(): void {
+	initSentryClient();
+	startLocalCrashDumps({
+		crashReporter,
+		isPackaged: app.isPackaged,
+		sentryInitialized,
+	});
+}
+
+function initSentryClient(): void {
 	if (sentryInitialized) return;
 
 	if (!env.SENTRY_DSN_DESKTOP || env.NODE_ENV !== "production") {
