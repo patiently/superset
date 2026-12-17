@@ -177,6 +177,8 @@ Comments: anti-tangent-protocol implementer.md §4.4
 - Create: `apps/desktop/src/renderer/routes/_authenticated/components/WorkspaceRemovalCleanup/utils/cleanupRemovedWorkspace/cleanupRemovedWorkspace.test.ts`
 - Create: `apps/desktop/src/renderer/routes/_authenticated/components/WorkspaceRemovalCleanup/utils/cleanupRemovedWorkspace/index.ts`
 - Modify: `apps/desktop/src/renderer/hooks/host-workspaces/useHostWorkspaces/useHostWorkspaces.ts`
+- Modify: `apps/desktop/src/renderer/hooks/host-workspaces/useHostWorkspaces/useHostWorkspaces.utils.ts`
+- Modify: `apps/desktop/src/renderer/hooks/host-workspaces/useHostWorkspaces/useHostWorkspaces.utils.test.ts`
 - Modify: `apps/desktop/src/renderer/routes/_authenticated/providers/HostWorkspacesProvider/HostWorkspacesProvider.tsx`
 - Modify: `apps/desktop/src/renderer/routes/_authenticated/layout.tsx`
 - Modify: `apps/desktop/src/renderer/routes/_authenticated/hooks/useDashboardSidebarState/useDashboardSidebarState.ts`
