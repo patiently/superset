@@ -25,10 +25,11 @@ export function webContentsAgeS(
 }
 
 function remember(contents: Electron.WebContents, record: ContentsRecord) {
+	record.paneId = paneIdOfContents(contents);
+	if (record.paneId !== undefined) record.type = "browserView";
 	if (contents.isDestroyed()) return;
 	record.type = webContentsType(contents);
-	record.paneId = paneIdOfContents(contents);
-	record.pid = contents.getOSProcessId();
+	record.pid = contents.getOSProcessId() || record.pid;
 	record.url = reduceUrl(contents.getURL());
 }
 
@@ -65,6 +66,7 @@ export function trackWebContents(
 	contents.on("did-navigate", onLoad);
 	contents.once("did-fail-load", onLoad);
 	contents.once("destroyed", () => {
+		remember(contents, record);
 		logCreated();
 		log.info("[web-contents] destroyed", logLine(id, record));
 	});

@@ -36,7 +36,34 @@ export interface ShmUsage {
 	shmMb: number;
 }
 
-/** A file open on several fds counts once toward `shmMb`. */
+interface ShmFd {
+	target: string;
+	size: number;
+}
+
+function isClosedFd(error: unknown): boolean {
+	return (error as NodeJS.ErrnoException)?.code === "ENOENT";
+}
+
+async function readShmFd(
+	reader: FdReader,
+	fdPath: string,
+): Promise<ShmFd | null> {
+	try {
+		const target = await reader.readlink(fdPath);
+		if (!target.startsWith(SHM_PREFIX)) return null;
+		const { size } = await reader.stat(fdPath);
+		return { target, size };
+	} catch (error) {
+		if (isClosedFd(error)) return null;
+		throw error;
+	}
+}
+
+/**
+ * An fd closed during the read is skipped; any other failed read omits the
+ * usage. A file open on several fds counts once toward `shmMb`.
+ */
 export async function readShmUsage(
 	pid: number,
 	reader: FdReader = procFdReader,
@@ -44,30 +71,19 @@ export async function readShmUsage(
 ): Promise<ShmUsage | undefined> {
 	if (platform !== "linux") return undefined;
 	const fdDir = `/proc/${pid}/fd`;
-	let fds: string[];
+	let shmFds: ShmFd[];
 	try {
-		fds = await reader.readdir(fdDir);
+		const fds = await reader.readdir(fdDir);
+		const read = await Promise.all(
+			fds.map((fd) => readShmFd(reader, `${fdDir}/${fd}`)),
+		);
+		shmFds = read.filter((fd) => fd !== null);
 	} catch {
 		return undefined;
 	}
 	const sizeByTarget = new Map<string, number>();
-	let shmFds = 0;
-	await Promise.all(
-		fds.map(async (fd) => {
-			const fdPath = `${fdDir}/${fd}`;
-			const target = await reader.readlink(fdPath).catch(() => "");
-			if (!target.startsWith(SHM_PREFIX)) return;
-			shmFds++;
-			if (sizeByTarget.has(target)) return;
-			sizeByTarget.set(target, 0);
-			const size = await reader.stat(fdPath).then(
-				(stats) => stats.size,
-				() => 0,
-			);
-			sizeByTarget.set(target, size);
-		}),
-	);
+	for (const { target, size } of shmFds) sizeByTarget.set(target, size);
 	let bytes = 0;
 	for (const size of sizeByTarget.values()) bytes += size;
-	return { shmFds, shmMb: Math.round(bytes / BYTES_PER_MB) };
+	return { shmFds: shmFds.length, shmMb: Math.round(bytes / BYTES_PER_MB) };
 }

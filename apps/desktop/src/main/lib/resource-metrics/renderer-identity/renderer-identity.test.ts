@@ -20,22 +20,26 @@ describe("reduceUrl", () => {
 	});
 });
 
+function fsError(code: string): NodeJS.ErrnoException {
+	return Object.assign(new Error(code), { code });
+}
+
 function fakeReader(
-	links: Record<string, string>,
+	links: Record<string, string | NodeJS.ErrnoException>,
 	sizes: Record<string, number>,
 ): FdReader {
 	return {
 		readdir: async () => Object.keys(links),
 		readlink: async (fdPath) => {
-			const fd = fdPath.split("/").pop() ?? "";
-			const target = links[fd];
-			if (target === undefined) throw new Error("ENOENT");
+			const target = links[fdPath.split("/").pop() ?? ""];
+			if (target === undefined) throw fsError("ENOENT");
+			if (target instanceof Error) throw target;
 			return target;
 		},
 		stat: async (fdPath) => {
-			const target = links[fdPath.split("/").pop() ?? ""] ?? "";
-			const size = sizes[target];
-			if (size === undefined) throw new Error("ENOENT");
+			const target = links[fdPath.split("/").pop() ?? ""];
+			const size = typeof target === "string" ? sizes[target] : undefined;
+			if (size === undefined) throw fsError("ENOENT");
 			return { size };
 		},
 	};
@@ -53,6 +57,8 @@ describe("readShmUsage", () => {
 				"6": "/dev/shm/.org.chromium.Chromium.b (deleted)",
 				"7": "/dev/shm/.org.chromium.Chromium.a (deleted)",
 				"8": "/memfd:shm (deleted)",
+				"9": fsError("ENOENT"),
+				"10": "/dev/shm/.org.chromium.Chromium.closed (deleted)",
 			},
 			{
 				"/dev/shm/.org.chromium.Chromium.a (deleted)": 2 * MB,
@@ -65,15 +71,17 @@ describe("readShmUsage", () => {
 		});
 	});
 
-	it("omits the usage off Linux and when the fd listing fails", async () => {
+	it("omits the usage off Linux and when a read fails", async () => {
 		const failing: FdReader = {
 			readdir: async () => {
-				throw new Error("EACCES");
+				throw fsError("EACCES");
 			},
 			readlink: async () => "",
 			stat: async () => ({ size: 0 }),
 		};
 		expect(await readShmUsage(42, failing, "linux")).toBeUndefined();
+		const deniedLink = fakeReader({ "3": fsError("EACCES") }, {});
+		expect(await readShmUsage(42, deniedLink, "linux")).toBeUndefined();
 		expect(
 			await readShmUsage(42, fakeReader({}, {}), "darwin"),
 		).toBeUndefined();
