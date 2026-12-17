@@ -46,11 +46,17 @@ interface PaneView {
 
 const PARKED_X = -20_000;
 export type PaneZoomDirection = "in" | "out";
-const paneContents = new WeakSet<Electron.WebContents>();
+const paneIdByContents = new WeakMap<Electron.WebContents, string>();
 
 /** A browser pane's page, which navigates in place like a browser tab. */
 export function isPaneViewContents(contents: Electron.WebContents): boolean {
-	return paneContents.has(contents);
+	return paneIdByContents.has(contents);
+}
+
+export function paneIdOfContents(
+	contents: Electron.WebContents,
+): string | undefined {
+	return paneIdByContents.get(contents);
 }
 
 /**
@@ -77,7 +83,7 @@ class PaneViews extends EventEmitter {
 			},
 		});
 		const wc = view.webContents;
-		paneContents.add(wc);
+		paneIdByContents.set(wc, paneId);
 		// Electron turns pinch zoom off unless a page is given limits.
 		void wc
 			.setVisualZoomLevelLimits(

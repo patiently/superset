@@ -4,6 +4,7 @@ import { isPaneViewContents } from "main/lib/browser/pane-views";
 import { isBrowserPanePopup } from "main/lib/browser/popup-window";
 import { loadReactDevToolsExtension } from "main/lib/extensions";
 import { leavesHtmlPreview } from "main/lib/html-preview-protocol";
+import { trackWebContents } from "main/lib/resource-metrics/web-contents-lifecycle";
 import { safeOpenExternal } from "main/lib/safe-url";
 import { PLATFORM } from "shared/constants";
 import { makeAppId } from "shared/utils";
@@ -63,7 +64,10 @@ export async function makeAppSetup(
 	await loadReactDevToolsExtension();
 
 	let window = await openInitialWindow({
-		guardWebContents: () => app.on("web-contents-created", guardWebContents),
+		guardWebContents: () => {
+			app.on("web-contents-created", trackWebContents);
+			app.on("web-contents-created", guardWebContents);
+		},
 		restoreWindows,
 		getAllWindows: () => BrowserWindow.getAllWindows(),
 		createWindow,

@@ -7,7 +7,8 @@ import { listPtyDaemonManifests } from "@superset/host-service/daemon-manifest";
 import { rotateLogIfOversized } from "@superset/shared/rotating-log";
 import { app, webContents } from "electron";
 import { SUPERSET_HOME_DIR } from "../app-environment";
-import { isPaneViewContents } from "../browser/pane-views";
+import { browserManager } from "../browser/browser-manager";
+import { paneIdOfContents } from "../browser/pane-views";
 import { readManifest } from "../host-service-manifest";
 import {
 	captureProcessSnapshot,
@@ -15,6 +16,8 @@ import {
 	getSubtreePids,
 	type ProcessSnapshot,
 } from "./process-tree";
+import { readShmUsage, reduceUrl } from "./renderer-identity";
+import { webContentsAgeS, webContentsType } from "./web-contents-lifecycle";
 
 const JOURNAL_PATH = path.join(SUPERSET_HOME_DIR, "resources.jsonl");
 const MAX_JOURNAL_BYTES = 20 * 1024 * 1024;
@@ -135,17 +138,49 @@ const RENDERER_KIND_BY_WEB_CONTENTS_TYPE: Record<string, string> = {
 	browserView: "browser-pane",
 };
 
-function webContentsKindByPid(): Map<number, string> {
-	const kinds = new Map<number, string>();
-	for (const contents of webContents.getAllWebContents()) {
-		const pid = contents.getOSProcessId();
-		const type = isPaneViewContents(contents)
-			? "browserView"
-			: contents.getType();
-		if (kinds.get(pid) === "window") continue;
-		kinds.set(pid, RENDERER_KIND_BY_WEB_CONTENTS_TYPE[type] ?? type);
+interface ContentsEntry {
+	id: number;
+	type: string;
+	url: string;
+	paneId?: string;
+	registered?: boolean;
+	ageS?: number;
+}
+
+function describeContents(contents: Electron.WebContents): ContentsEntry {
+	const entry: ContentsEntry = {
+		id: contents.id,
+		type: webContentsType(contents),
+		url: reduceUrl(contents.getURL()),
+		ageS: webContentsAgeS(contents),
+	};
+	const paneId = paneIdOfContents(contents);
+	if (paneId !== undefined) {
+		entry.paneId = paneId;
+		entry.registered = browserManager.getWebContents(paneId) !== null;
 	}
-	return kinds;
+	return entry;
+}
+
+function webContentsByPid(): Map<number, ContentsEntry[]> {
+	const byPid = new Map<number, ContentsEntry[]>();
+	for (const contents of webContents.getAllWebContents()) {
+		if (contents.isDestroyed()) continue;
+		const pid = contents.getOSProcessId();
+		const entries = byPid.get(pid) ?? [];
+		entries.push(describeContents(contents));
+		byPid.set(pid, entries);
+	}
+	return byPid;
+}
+
+function rendererKind(contents: ContentsEntry[]): string {
+	let kind = "unknown";
+	for (const { type } of contents) {
+		if (kind === "window") break;
+		kind = RENDERER_KIND_BY_WEB_CONTENTS_TYPE[type] ?? type;
+	}
+	return kind;
 }
 
 async function readRoots() {
@@ -163,16 +198,27 @@ async function readRoots() {
 	return { hostServicePids, ptyDaemonPids };
 }
 
-function readDesktop(snapshot: ProcessSnapshot) {
+async function readDesktop(snapshot: ProcessSnapshot) {
 	const heap = process.memoryUsage();
-	const kinds = webContentsKindByPid();
-	const renderers: (ProcessEntry & { kind: string })[] = [];
+	const contentsByPid = webContentsByPid();
+	const renderers: (ProcessEntry & {
+		kind: string;
+		contents: ContentsEntry[];
+		shmFds?: number;
+		shmMb?: number;
+	})[] = [];
 	const helpers: (ProcessEntry & { kind: string })[] = [];
 	for (const metric of app.getAppMetrics()) {
 		if (metric.type === "Browser") continue;
 		const entry = describe(snapshot, metric.pid);
 		if (metric.type === "Tab") {
-			renderers.push({ ...entry, kind: kinds.get(metric.pid) ?? "unknown" });
+			const contents = contentsByPid.get(metric.pid) ?? [];
+			renderers.push({
+				...entry,
+				kind: rendererKind(contents),
+				contents,
+				...(await readShmUsage(metric.pid)),
+			});
 		} else {
 			helpers.push({
 				...entry,
@@ -266,7 +312,7 @@ async function sample(): Promise<string> {
 			load1: Math.round(os.loadavg()[0] * 100) / 100,
 			pressure: await readMemoryPressure(),
 		},
-		desktop: readDesktop(snapshot),
+		desktop: await readDesktop(snapshot),
 		hostServices: readHostServices(snapshot, roots.hostServicePids),
 		ptyDaemons: readPtyDaemons(snapshot, roots.ptyDaemonPids),
 		otherProcesses: heaviest(snapshot, otherCandidates, OTHER_PROCESS_COUNT),
