@@ -4,4 +4,11 @@ interface StartLocalCrashDumpsParams {
 	sentryInitialized: boolean;
 }
 
-export function startLocalCrashDumps(_params: StartLocalCrashDumpsParams) {}
+export function startLocalCrashDumps({
+	crashReporter,
+	isPackaged,
+	sentryInitialized,
+}: StartLocalCrashDumpsParams) {
+	if (!isPackaged || sentryInitialized) return;
+	crashReporter.start({ uploadToServer: false });
+}
