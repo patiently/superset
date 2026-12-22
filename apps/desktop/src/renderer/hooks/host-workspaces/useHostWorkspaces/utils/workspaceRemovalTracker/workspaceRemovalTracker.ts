@@ -62,27 +62,32 @@ export interface WorkspaceRemovalTracker {
 }
 
 interface TrackedWorkspace {
+	workspaceId: string;
 	machineId: string;
 	confirmed: boolean;
 	archived: boolean;
 	removedReported: boolean;
-	pending: {
-		kind: WorkspaceRemoval["kind"];
-		handle: unknown;
-		fromEvent: boolean;
-	} | null;
+	removal: { handle: unknown } | null;
+	/** `due`: the archive deadline passed while a removal was pending. */
+	archive: { handle: unknown; due: boolean } | null;
 }
 
 const isListed = (tracked: TrackedWorkspace | undefined) =>
-	tracked?.confirmed === true && tracked.pending?.kind !== "removed";
+	tracked?.confirmed === true && !tracked.removal;
 
 /**
- * Removal precedence: a deletion (event or answer) cancels a pending archive
- * and reports `removed`, also after an `archived` report, so terminals are
- * released. A `created`/`updated` event, or an answer listing the id, cancels
- * a pending deletion; if it lists a live id as user-archived, that id reports
- * `archived`. An id first seen already archived is a baseline, not an archive.
- * A deletion never removes an id that another machine lists.
+ * Removal precedence: a deletion (event or answer) reports `removed` after
+ * the grace, also after an `archived` report, so terminals are released; a
+ * pending archive waits behind it and is dropped when it reports. A
+ * `created`/`updated` event, or an answer listing the id, cancels a pending
+ * deletion; if it lists the id user-archived, a waiting archive resumes, or
+ * a live id reports `archived`, and if it lists it live, a pending archive is
+ * cancelled. An id first seen already archived is a baseline, not an archive.
+ * An answer that drops every one of two or more listed ids removes nothing
+ * and confirms none of its rows, but still cancels the deletions it lists
+ * and takes their archived state as above.
+ * A deletion never removes an id that another machine lists; it only drops
+ * this machine's confirmation, so the last machine to drop it reports it.
  */
 export function createWorkspaceRemovalTracker({
 	onRemoval,
@@ -107,7 +112,10 @@ export function createWorkspaceRemovalTracker({
 		return workspaces;
 	};
 
-	const listedByAnotherMachine = (machineId: string, workspaceId: string) => {
+	const listedByAnotherMachine = ({
+		machineId,
+		workspaceId,
+	}: TrackedWorkspace) => {
 		for (const workspaces of keys.values()) {
 			const tracked = workspaces.get(workspaceId);
 			if (isListed(tracked) && tracked?.machineId !== machineId) {
@@ -125,68 +133,91 @@ export function createWorkspaceRemovalTracker({
 		let tracked = workspaces.get(workspaceId);
 		if (!tracked) {
 			tracked = {
+				workspaceId,
 				machineId: target.machineId,
 				confirmed: false,
 				archived: false,
 				removedReported: false,
-				pending: null,
+				removal: null,
+				archive: null,
 			};
 			workspaces.set(workspaceId, tracked);
 		}
 		return tracked;
 	};
 
+	const cancelRemoval = (tracked: TrackedWorkspace) => {
+		if (!tracked.removal) return;
+		timer.clearTimeout(tracked.removal.handle);
+		tracked.removal = null;
+	};
+
+	const cancelArchive = (tracked: TrackedWorkspace) => {
+		if (!tracked.archive) return;
+		if (!tracked.archive.due) timer.clearTimeout(tracked.archive.handle);
+		tracked.archive = null;
+	};
+
 	const cancelPending = (tracked: TrackedWorkspace) => {
-		if (!tracked.pending) return;
-		timer.clearTimeout(tracked.pending.handle);
-		tracked.pending = null;
+		cancelRemoval(tracked);
+		cancelArchive(tracked);
 	};
 
-	const reportRemoved = (tracked: TrackedWorkspace, workspaceId: string) => {
-		tracked.pending = null;
-		tracked.confirmed = false;
-		tracked.removedReported = true;
-		onRemoval({ workspaceId, kind: "removed" });
+	const reportArchived = (tracked: TrackedWorkspace) => {
+		tracked.archive = null;
+		onRemoval({ workspaceId: tracked.workspaceId, kind: "archived" });
 	};
 
-	const schedule = (
-		tracked: TrackedWorkspace,
-		workspaceId: string,
-		kind: WorkspaceRemoval["kind"],
-		fromEvent: boolean,
-	) => {
-		const delayMs = kind === "removed" ? graceMs : archiveGraceMs;
+	const scheduleRemoval = (tracked: TrackedWorkspace) => {
 		const handle = timer.setTimeout(() => {
-			tracked.pending = null;
-			if (kind === "archived") {
-				onRemoval({ workspaceId, kind });
-			} else if (!listedByAnotherMachine(tracked.machineId, workspaceId)) {
-				reportRemoved(tracked, workspaceId);
-			}
-		}, delayMs);
-		tracked.pending = { kind, handle, fromEvent };
+			tracked.removal = null;
+			cancelArchive(tracked);
+			tracked.confirmed = false;
+			if (listedByAnotherMachine(tracked)) return;
+			tracked.removedReported = true;
+			onRemoval({ workspaceId: tracked.workspaceId, kind: "removed" });
+		}, graceMs);
+		tracked.removal = { handle };
 	};
 
-	const markDeleted = (tracked: TrackedWorkspace, workspaceId: string) => {
-		if (tracked.removedReported || tracked.pending?.kind === "removed") return;
-		cancelPending(tracked);
-		schedule(tracked, workspaceId, "removed", true);
+	const scheduleArchive = (tracked: TrackedWorkspace) => {
+		const handle = timer.setTimeout(() => {
+			if (tracked.removal && tracked.archive) tracked.archive.due = true;
+			else reportArchived(tracked);
+		}, archiveGraceMs);
+		tracked.archive = { handle, due: false };
 	};
 
-	const markPresent = (
-		tracked: TrackedWorkspace,
-		workspaceId: string,
-		archived: boolean,
-		fromEvent: boolean,
-	) => {
-		if (tracked.pending?.kind === "removed") cancelPending(tracked);
-		const wasLive = tracked.confirmed && !tracked.archived;
-		if (!archived) cancelPending(tracked);
-		else if (wasLive) {
-			schedule(tracked, workspaceId, "archived", fromEvent);
+	const markDeleted = (tracked: TrackedWorkspace) => {
+		if (listedByAnotherMachine(tracked)) {
+			cancelPending(tracked);
+			tracked.confirmed = false;
+			return;
 		}
-		tracked.confirmed = true;
+		if (tracked.removedReported || tracked.removal) return;
+		scheduleRemoval(tracked);
+	};
+
+	/** Cancels a pending removal; a still-archived id resumes its archive. */
+	const revive = (tracked: TrackedWorkspace, archived: boolean) => {
+		cancelRemoval(tracked);
+		if (!archived) cancelArchive(tracked);
+		else if (tracked.archive?.due) reportArchived(tracked);
+	};
+
+	const reviveWithArchiveState = (
+		tracked: TrackedWorkspace,
+		archived: boolean,
+	) => {
+		revive(tracked, archived);
+		const wasLive = tracked.confirmed && !tracked.archived;
+		if (archived && wasLive) scheduleArchive(tracked);
 		tracked.archived = archived;
+	};
+
+	const markPresent = (tracked: TrackedWorkspace, archived: boolean) => {
+		reviveWithArchiveState(tracked, archived);
+		tracked.confirmed = true;
 		tracked.removedReported = false;
 	};
 
@@ -203,36 +234,32 @@ export function createWorkspaceRemovalTracker({
 		return dropsEveryone ? null : dropped;
 	};
 
-	const markListed = (
-		tracked: TrackedWorkspace,
-		row: RemovalTrackerAnswerRow,
-	) => {
-		if (tracked.pending?.kind === "archived" && tracked.pending.fromEvent) {
-			return;
-		}
-		markPresent(tracked, row.id, isUserArchivedWorkspace(row), false);
-	};
-
 	return {
 		applyAnswer(target, rows) {
 			const workspaces = workspacesOf(target);
 			const dropped = droppedByAnswer(workspaces, rows);
-			if (!dropped) return;
-			for (const [workspaceId, tracked] of dropped) {
-				if (listedByAnotherMachine(target.machineId, workspaceId)) continue;
-				cancelPending(tracked);
-				reportRemoved(tracked, workspaceId);
+			if (!dropped) {
+				for (const row of rows) {
+					const tracked = workspaces.get(row.id);
+					if (tracked?.removal) {
+						reviveWithArchiveState(tracked, isUserArchivedWorkspace(row));
+					}
+				}
+				return;
 			}
+			for (const [, tracked] of dropped) markDeleted(tracked);
 			for (const row of rows) {
-				markListed(trackedIn(workspaces, target, row.id), row);
+				markPresent(
+					trackedIn(workspaces, target, row.id),
+					isUserArchivedWorkspace(row),
+				);
 			}
 		},
 
 		applyEvent(target, workspaceId, event) {
 			const tracked = trackedIn(workspacesOf(target), target, workspaceId);
 			if (event.eventType === "deleted") {
-				if (listedByAnotherMachine(target.machineId, workspaceId)) return;
-				markDeleted(tracked, workspaceId);
+				markDeleted(tracked);
 				return;
 			}
 			const snapshot = event.workspace;
@@ -243,7 +270,7 @@ export function createWorkspaceRemovalTracker({
 							archiveReason: snapshot.archiveReason ?? null,
 						})
 					: tracked.archived;
-			markPresent(tracked, workspaceId, archived, true);
+			markPresent(tracked, archived);
 		},
 
 		dispose() {
