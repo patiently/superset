@@ -1,6 +1,6 @@
 name: Fork Linux AppImage Release
 
-# Daily build on upstream main 5ad5c4b36 (everything in 2.0.19 plus 47 later
+# Daily build on upstream main 4e2a5dab8 (everything in 2.0.21 plus 44 later
 # commits) with the two open watcher PRs, #7878 and #10195, merged in. Each PR
 # proves its own fixes red/green in its CI; this runs the suites, typechecks
 # and lint, then builds and publishes desktop-v<VERSION> with the upstream
@@ -171,7 +171,7 @@ jobs:
             --target "$GITHUB_SHA" \
             --title "Superset $VERSION (fork)" \
             --latest=false \
-            --notes "Daily build: upstream ParadevAI/Paradev main at 5ad5c4b36 (everything in desktop-v2.0.19 plus 47 later commits) plus the two open watcher PRs: #7878, keep idle watchers warm across workspace switches; #10195, keep generated dirs out of the watch when git's ignored-dir listing fails at attach or overflows its cap (rebased onto #10416). The hover-card fix, the recreated-directory fix and the failed-refresh case are upstream now (#10130, #10129, #10416). Fork-only: writes local crash dumps to ~/.config/Superset/Crashpad when Sentry is off (fork/local-crash-dumps; nothing is uploaded). Fork-only: each resources.jsonl sample names every renderer's pages and its /dev/shm use, and main.log logs page create/destroy (fork/renderer-identity). Fix under test: destroy the browser panes of a workspace that is deleted by any path (5 s) or archived (60 s), and release a deleted workspace's terminals (bugfix/browser-pane-orphan-on-workspace-delete, not yet a PR). Linux x64 AppImage only.
+            --notes "Daily build: upstream ParadevAI/Paradev main at 4e2a5dab8 (everything in desktop-v2.0.21 plus 44 later commits) plus the two open watcher PRs: #7878, keep idle watchers warm across workspace switches; #10195, keep generated dirs out of the watch when git's ignored-dir listing fails at attach or overflows its cap (rebased onto #10416). The hover-card fix, the recreated-directory fix and the failed-refresh case are upstream now (#10130, #10129, #10416). Fork-only: writes local crash dumps to ~/.config/Superset/Crashpad when Sentry is off (fork/local-crash-dumps; nothing is uploaded). Fork-only: each resources.jsonl sample names every renderer's pages and its /dev/shm use, and main.log logs page create/destroy (fork/renderer-identity). Fix under test: destroy the browser panes of a workspace that is deleted by any path (5 s) or archived (60 s), and release a deleted workspace's terminals (#11358). Linux x64 AppImage only.
 
           sha256: \`$SHA256\`  $ASSET"
 
